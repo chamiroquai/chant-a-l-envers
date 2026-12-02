@@ -2,78 +2,161 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="À l'envers">
-<title>Chant à l'envers – prototype</title>
+<title>🎤 Chant à l'envers</title>
 <style>
-  body { margin:0; min-height:100vh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px;
-         font-family:-apple-system, system-ui, sans-serif; background:#1b1530; color:#fff; padding:24px; box-sizing:border-box; text-align:center; }
-  h1 { font-size:1.5rem; margin:0 0 8px; }
-  button { width:100%; max-width:320px; padding:20px; font-size:1.2rem; font-weight:600; border:0; border-radius:16px; color:#fff; }
-  button:disabled { opacity:.35; }
-  #rec { background:#e5484d; } #rec.on { background:#8b1c20; }
-  #play { background:#3e63dd; } #normal { background:#555; }
-  #status { min-height:1.5em; opacity:.85; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; min-height:100vh; font-family:-apple-system, system-ui, sans-serif; color:#fff;
+         background:linear-gradient(160deg,#5b2a86 0%,#b0306a 55%,#f08a24 100%); background-attachment:fixed;
+         padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 16px);
+         display:flex; flex-direction:column; align-items:center; gap:12px; user-select:none; -webkit-user-select:none; }
+  h1 { margin:4px 0 0; font-size:1.7rem; text-align:center; }
+  h1 span { display:inline-block; animation:spin 4s linear infinite; }
+  @keyframes spin { to { transform:rotate(-360deg); } }
+  .sub { margin:0; opacity:.85; font-size:.95rem; text-align:center; }
+  .team { width:100%; max-width:380px; background:rgba(255,255,255,.13); border-radius:22px; padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .team h2 { margin:0 0 2px 4px; font-size:1rem; opacity:.9; }
+  button { width:100%; padding:16px 14px; font-size:1.1rem; font-weight:700; border:0; border-radius:16px; color:#fff;
+           display:flex; align-items:center; gap:12px; text-align:left; box-shadow:0 4px 0 rgba(0,0,0,.25);
+           transition:transform .08s, opacity .2s; font-family:inherit; }
+  button:active { transform:translateY(3px); box-shadow:0 1px 0 rgba(0,0,0,.25); }
+  button:disabled { opacity:.3; box-shadow:none; }
+  button .e { font-size:1.8rem; line-height:1; }
+  .rec { background:#e5484d; } .rec.on { background:#7a1216; animation:pulse 1s infinite; }
+  .play { background:#3e63dd; } .play.on { background:#1d3a9e; }
+  .cat { background:#12a594; width:100%; max-width:380px; }
+  .reset { background:rgba(0,0,0,.25); width:auto; padding:10px 18px; font-size:.95rem; justify-content:center; }
+  @keyframes pulse { 50% { transform:scale(1.03); } }
+  #status { min-height:2.6em; font-size:1.05rem; text-align:center; max-width:380px; font-weight:600; }
+  .pop { position:fixed; font-size:2.4rem; pointer-events:none; animation:fly 1.4s ease-out forwards; }
+  @keyframes fly { to { transform:translateY(-60vh) rotate(var(--r)); opacity:0; } }
 </style>
 </head>
 <body>
-  <h1>🎤 Chant à l'envers</h1>
-  <button id="rec">● Enregistrer</button>
-  <button id="play" disabled>⏪ Écouter à l'envers</button>
-  <button id="normal" disabled>▶︎ Écouter à l'endroit</button>
-  <div id="status">Appuie sur Enregistrer et chante.</div>
+  <h1><span>🔄</span> Chant à l'envers <span>🎶</span></h1>
+  <p class="sub">Chante, retourne, imite… et devine ! 🤔</p>
+
+  <div class="team">
+    <h2>😎 Joueur A : le chanteur</h2>
+    <button class="rec" id="recA"><span class="e">🎤</span><span class="t">Enregistrer la chanson</span></button>
+    <button class="play" id="playAr" disabled><span class="e">🙃</span><span class="t">Écouter A à l'envers</span></button>
+  </div>
+
+  <div class="team">
+    <h2>🦜 Joueur B : l'imitateur</h2>
+    <button class="rec" id="recB" disabled><span class="e">🎙️</span><span class="t">M'enregistrer (imitation)</span></button>
+    <button class="play" id="playBr" disabled><span class="e">🔮</span><span class="t">Écouter B à l'envers</span></button>
+  </div>
+
+  <button class="cat" id="giveUp" disabled><span class="e">🐱</span><span class="t">Je donne ma langue au chat !</span></button>
+
+  <div id="status">👉 Joueur A, chante un bout de chanson en cachette !</div>
+  <button class="reset" id="reset">🔁 Nouvelle manche</button>
+
 <script>
 const $ = id => document.getElementById(id);
-let ctx, recorder, chunks = [], stream, buffer, reversed, source;
+let ctx, source, playingBtn;
+const rec = { A:null, B:null };          // { normal, reversed }
+let active = null;                       // enregistrement en cours
 
-function status(t) { $('status').textContent = t; }
+const say = t => $('status').textContent = t;
 function getCtx() {
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (ctx.state === 'suspended') ctx.resume();
   return ctx;
 }
-function stopPlayback() { if (source) { try { source.stop(); } catch(e){} source = null; } }
+function burst(emojis) {
+  for (let i = 0; i < 14; i++) {
+    const s = document.createElement('div');
+    s.className = 'pop';
+    s.textContent = emojis[i % emojis.length];
+    s.style.left = Math.random() * 90 + 'vw';
+    s.style.top = 70 + Math.random() * 25 + 'vh';
+    s.style.setProperty('--r', (Math.random() * 720 - 360) + 'deg');
+    s.style.animationDelay = Math.random() * .3 + 's';
+    document.body.appendChild(s);
+    setTimeout(() => s.remove(), 1900);
+  }
+}
+function stopPlayback() {
+  if (source) { source.onended = null; try { source.stop(); } catch(e){} source = null; }
+  if (playingBtn) { playingBtn.classList.remove('on'); playingBtn = null; }
+}
+function reverse(buf) {
+  const r = ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const s = buf.getChannelData(c), d = r.getChannelData(c);
+    for (let i = 0, n = s.length; i < n; i++) d[i] = s[n - 1 - i];
+  }
+  return r;
+}
+function refresh() {
+  const busy = !!active;
+  $('recA').disabled = busy && active.who !== 'A';
+  $('playAr').disabled = busy || !rec.A;
+  $('recB').disabled = (busy && active.who !== 'B') || !rec.A;
+  $('playBr').disabled = busy || !rec.B;
+  $('giveUp').disabled = busy || !rec.A;
+}
 
-$('rec').onclick = async () => {
+async function toggleRecord(who) {
   getCtx(); stopPlayback();
-  if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch (e) { status('Micro refusé ou indisponible : ' + e.message); return; }
-  chunks = [];
-  recorder = new MediaRecorder(stream);
+  if (active) { if (active.who === who) active.recorder.stop(); return; }
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio:true }); }
+  catch (e) { say('🚫 Micro refusé ou indisponible : ' + e.message); return; }
+  const chunks = [], recorder = new MediaRecorder(stream), btn = $('rec' + who);
+  active = { who, recorder };
   recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   recorder.onstop = async () => {
-    stream.getTracks().forEach(t => t.stop()); // libère le micro (son sur le haut-parleur)
-    $('rec').classList.remove('on'); $('rec').textContent = '● Enregistrer';
-    status('Traitement…');
+    stream.getTracks().forEach(t => t.stop());   // libère le micro -> son sur le haut-parleur
+    btn.classList.remove('on');
+    btn.querySelector('.t').textContent = who === 'A' ? 'Réenregistrer la chanson' : 'Me réenregistrer';
+    active = null;
+    say('⏳ Je retourne tout ça…');
     try {
       const data = await new Blob(chunks, { type: recorder.mimeType }).arrayBuffer();
-      buffer = await getCtx().decodeAudioData(data);
-      reversed = ctx.createBuffer(buffer.numberOfChannels, buffer.length, buffer.sampleRate);
-      for (let c = 0; c < buffer.numberOfChannels; c++) {
-        const src = buffer.getChannelData(c), dst = reversed.getChannelData(c);
-        for (let i = 0, n = src.length; i < n; i++) dst[i] = src[n - 1 - i];
-      }
-      $('play').disabled = $('normal').disabled = false;
-      status('Enregistré (' + buffer.duration.toFixed(1) + ' s). Écoute-le à l\'envers !');
-    } catch (e) { status('Erreur de décodage : ' + e.message); }
+      const normal = await ctx.decodeAudioData(data);
+      rec[who] = { normal, reversed: reverse(normal) };
+      if (who === 'A') { rec.B = null; say('✅ Chanson enregistrée ! Passe le téléphone au joueur B 📱'); }
+      else say('✅ Imitation enregistrée ! Écoute-la à l\'envers 🔮');
+    } catch (e) { say('😵 Oups, erreur : ' + e.message); }
+    refresh();
   };
   recorder.start();
-  $('rec').classList.add('on'); $('rec').textContent = '■ Arrêter';
-  $('play').disabled = $('normal').disabled = true;
-  status('Enregistrement en cours…');
-};
-
-function play(buf) {
-  stopPlayback();
-  source = getCtx().createBufferSource();
-  source.buffer = buf; source.connect(ctx.destination); source.start();
-  status('Lecture…'); source.onended = () => status('Terminé. Réécoute ou réenregistre.');
+  btn.classList.add('on');
+  btn.querySelector('.t').textContent = '⏹️ Stop !';
+  say(who === 'A' ? '🎶 Chante, joueur A !' : '🦜 Imite ce que tu as entendu, joueur B !');
+  refresh();
 }
-$('play').onclick = () => play(reversed);
-$('normal').onclick = () => play(buffer);
+
+function play(buf, btn, msg, end) {
+  getCtx(); stopPlayback();
+  source = ctx.createBufferSource();
+  source.buffer = buf; source.connect(ctx.destination); source.start();
+  playingBtn = btn; btn.classList.add('on'); say(msg);
+  source.onended = () => { btn.classList.remove('on'); playingBtn = null; source = null; say(end); };
+}
+
+$('recA').onclick = () => toggleRecord('A');
+$('recB').onclick = () => toggleRecord('B');
+$('playAr').onclick = () => play(rec.A.reversed, $('playAr'), '🙃 Écoute bien… c\'est du charabia !',
+  '🦜 Joueur B, à toi d\'imiter ce charabia !');
+$('playBr').onclick = () => play(rec.B.reversed, $('playBr'), '🔮 Roulement de tambour…',
+  '🤔 Alors, c\'est quelle chanson ? Sinon… 🐱');
+$('giveUp').onclick = () => { burst(['🐱','😹','🎉','🎶','😂']);
+  play(rec.A.normal, $('giveUp'), '🐱 Miaou ! Voici la vraie chanson…', '🎉 Bien joué ! Nouvelle manche ? 🔁'); };
+$('reset').onclick = () => {
+  if (active) { active.recorder.onstop = null; active.recorder.stop(); active = null; }
+  stopPlayback(); rec.A = rec.B = null;
+  ['recA','recB'].forEach(id => { $(id).classList.remove('on'); });
+  $('recA').querySelector('.t').textContent = 'Enregistrer la chanson';
+  $('recB').querySelector('.t').textContent = 'M\'enregistrer (imitation)';
+  say('👉 Joueur A, chante un bout de chanson en cachette !'); refresh();
+};
 </script>
 </body>
 </html>
