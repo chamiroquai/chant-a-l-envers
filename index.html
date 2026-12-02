@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="À l'envers">
 <title>🎤 Chant à l'envers</title>
 <style>
+  [hidden] { display:none !important; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body { margin:0; min-height:100vh; font-family:-apple-system, system-ui, sans-serif; color:#fff;
          background:linear-gradient(160deg,#5b2a86 0%,#b0306a 55%,#f08a24 100%); background-attachment:fixed;
@@ -31,6 +32,16 @@
   .reset { background:rgba(0,0,0,.25); width:auto; padding:10px 18px; font-size:.95rem; justify-content:center; }
   @keyframes pulse { 50% { transform:scale(1.03); } }
   #status { min-height:2.6em; font-size:1.05rem; text-align:center; max-width:380px; font-weight:600; }
+  .save { background:#f5b800; color:#3a2600; }
+  input { width:100%; padding:14px; font-size:1.05rem; border-radius:14px; border:0; font-family:inherit; }
+  #saveBox, #fame { width:100%; max-width:380px; }
+  .game { background:rgba(0,0,0,.2); border-radius:16px; padding:10px; margin-top:8px; }
+  .game .name { font-weight:700; margin:0 4px 8px; display:flex; justify-content:space-between; gap:8px; }
+  .game .date { opacity:.7; font-weight:400; font-size:.85rem; }
+  .game .row { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
+  .game button { padding:10px 0; font-size:1.4rem; justify-content:center; border-radius:12px; box-shadow:0 3px 0 rgba(0,0,0,.25); }
+  .mini { background:rgba(255,255,255,.2); }
+  .hint { font-size:.8rem; opacity:.75; text-align:center; margin:6px 0 0; }
   .pop { position:fixed; font-size:2.4rem; pointer-events:none; animation:fly 1.4s ease-out forwards; }
   @keyframes fly { to { transform:translateY(-60vh) rotate(var(--r)); opacity:0; } }
 </style>
@@ -53,14 +64,27 @@
 
   <button class="cat" id="giveUp" disabled><span class="e">🐱</span><span class="t">Je donne ma langue au chat !</span></button>
 
+  <div class="team" id="saveBox" hidden>
+    <h2>⭐ Partie trop drôle ? Garde-la !</h2>
+    <input id="gameName" placeholder="Nom de la chanson ou du fou rire 😂" maxlength="60">
+    <button class="save" id="save"><span class="e">⭐</span><span class="t">Sauvegarder cette partie</span></button>
+  </div>
+
   <div id="status">👉 Joueur A, chante un bout de chanson en cachette !</div>
   <button class="reset" id="reset">🔁 Nouvelle manche</button>
+
+  <div class="team" id="fame" hidden>
+    <h2>🏆 Le best of des fous rires</h2>
+    <div id="fameList"></div>
+    <p class="hint">🙃 A à l'envers · 🔮 B à l'envers · 🐱 original · 📤 partager<br>Appui long sur 📤 pour supprimer 🗑️</p>
+  </div>
 
 <script>
 const $ = id => document.getElementById(id);
 let ctx, source, playingBtn;
 const rec = { A:null, B:null };          // { normal, reversed }
-let active = null;                       // enregistrement en cours
+let active = null;
+let saved = false;                       // partie en cours déjà sauvegardée                       // enregistrement en cours
 
 const say = t => $('status').textContent = t;
 function getCtx() {
@@ -100,6 +124,7 @@ function refresh() {
   $('recB').disabled = (busy && active.who !== 'B') || !rec.A;
   $('playBr').disabled = busy || !rec.B;
   $('giveUp').disabled = busy || !rec.A;
+  $('saveBox').hidden = busy || !rec.B || saved;
 }
 
 async function toggleRecord(who) {
@@ -120,7 +145,8 @@ async function toggleRecord(who) {
     try {
       const data = await new Blob(chunks, { type: recorder.mimeType }).arrayBuffer();
       const normal = await ctx.decodeAudioData(data);
-      rec[who] = { normal, reversed: reverse(normal) };
+      rec[who] = { normal, reversed: reverse(normal), blob: new Blob(chunks, { type: recorder.mimeType }) };
+      saved = false;
       if (who === 'A') { rec.B = null; say('✅ Chanson enregistrée ! Passe le téléphone au joueur B 📱'); }
       else say('✅ Imitation enregistrée ! Écoute-la à l\'envers 🔮');
     } catch (e) { say('😵 Oups, erreur : ' + e.message); }
@@ -151,12 +177,105 @@ $('giveUp').onclick = () => { burst(['🐱','😹','🎉','🎶','😂']);
   play(rec.A.normal, $('giveUp'), '🐱 Miaou ! Voici la vraie chanson…', '🎉 Bien joué ! Nouvelle manche ? 🔁'); };
 $('reset').onclick = () => {
   if (active) { active.recorder.onstop = null; active.recorder.stop(); active = null; }
-  stopPlayback(); rec.A = rec.B = null;
+  stopPlayback(); rec.A = rec.B = null; saved = false; $('gameName').value = '';
   ['recA','recB'].forEach(id => { $(id).classList.remove('on'); });
   $('recA').querySelector('.t').textContent = 'Enregistrer la chanson';
   $('recB').querySelector('.t').textContent = 'M\'enregistrer (imitation)';
   say('👉 Joueur A, chante un bout de chanson en cachette !'); refresh();
 };
+
+// ---------- Sauvegarde (IndexedDB, reste sur le téléphone) ----------
+let dbP;
+function db() {
+  return dbP ||= new Promise((ok, ko) => {
+    const q = indexedDB.open('chant-envers', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('games', { keyPath:'id', autoIncrement:true });
+    q.onsuccess = () => ok(q.result); q.onerror = () => ko(q.error);
+  });
+}
+async function tx(mode, fn) {
+  const d = await db();
+  return new Promise((ok, ko) => {
+    const t = d.transaction('games', mode), st = t.objectStore('games'), q = fn(st);
+    t.oncomplete = () => ok(q && q.result); t.onerror = () => ko(t.error);
+  });
+}
+const allGames = () => tx('readonly', st => st.getAll());
+
+$('save').onclick = async () => {
+  if (!rec.A || !rec.B) return;
+  const name = $('gameName').value.trim() || 'Partie mystère 🤫';
+  try {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    // ArrayBuffer lus AVANT la transaction (plus fiable que des Blob dans IndexedDB sur Safari)
+    const a = await rec.A.blob.arrayBuffer(), b = await rec.B.blob.arrayBuffer();
+    await tx('readwrite', st => st.add({ name, date: Date.now(), a, b }));
+  } catch (e) { say('😵 Sauvegarde impossible : ' + e.message); return; }
+  saved = true; refresh(); burst(['⭐','🏆','😂','✨']);
+  say('⭐ Sauvegardée dans le best of !'); showFame();
+};
+
+async function decode(ab) { return getCtx().decodeAudioData(ab.slice(0)); }
+
+function wav(buf) {                       // encode un AudioBuffer en WAV mono 16 bits
+  const d = buf.getChannelData(0), n = d.length, v = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0,'RIFF'); v.setUint32(4, 36 + n*2, true); w(8,'WAVE'); w(12,'fmt ');
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,buf.sampleRate,true); v.setUint32(28,buf.sampleRate*2,true);
+  v.setUint16(32,2,true); v.setUint16(34,16,true); w(36,'data'); v.setUint32(40,n*2,true);
+  for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, d[i])); v.setInt16(44 + i*2, x * 0x7fff, true); }
+  return new Blob([v], { type:'audio/wav' });
+}
+
+async function share(g) {
+  const A = await decode(g.a), B = await decode(g.b);
+  const base = g.name.replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 30) || 'partie';
+  const files = [
+    new File([wav(A)], base + ' - 1 original.wav', { type:'audio/wav' }),
+    new File([wav(reverse(A))], base + ' - 2 A a l envers.wav', { type:'audio/wav' }),
+    new File([wav(reverse(B))], base + ' - 3 B a l envers.wav', { type:'audio/wav' }),
+  ];
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files, title: '🎤 ' + g.name }); } catch (e) {}
+  } else {
+    files.forEach(f => { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); });
+  }
+}
+
+async function showFame() {
+  let games = [];
+  try { games = await allGames(); } catch (e) {}
+  $('fame').hidden = !games.length;
+  const list = $('fameList'); list.innerHTML = '';
+  games.reverse().forEach(g => {
+    const el = document.createElement('div'); el.className = 'game';
+    const nm = document.createElement('div'); nm.className = 'name';
+    const t = document.createElement('span'); t.textContent = '😂 ' + g.name;
+    const dt = document.createElement('span'); dt.className = 'date';
+    dt.textContent = new Date(g.date).toLocaleDateString('fr-FR', { day:'numeric', month:'short' });
+    nm.append(t, dt);
+    const row = document.createElement('div'); row.className = 'row';
+    const mk = (emoji, cls, fn) => { const b = document.createElement('button'); b.className = cls; b.textContent = emoji; b.onclick = () => fn(b); row.append(b); return b; };
+    mk('🙃', 'play', async b => play(reverse(await decode(g.a)), b, '🙃 ' + g.name + ' : A à l\'envers', '🏆 Best of'));
+    mk('🔮', 'play', async b => play(reverse(await decode(g.b)), b, '🔮 ' + g.name + ' : B à l\'envers', '🏆 Best of'));
+    mk('🐱', 'cat',  async b => play(await decode(g.a), b, '🐱 ' + g.name + ' : l\'original', '🏆 Best of'));
+    const sh = mk('📤', 'mini', () => share(g));
+    let timer;                                   // appui long sur 📤 = supprimer
+    sh.textContent = '📤'; sh.title = 'Partager (appui long : supprimer)';
+    sh.addEventListener('touchstart', () => timer = setTimeout(() => del(g, sh), 800), { passive:true });
+    sh.addEventListener('touchend', () => clearTimeout(timer));
+    sh.oncontextmenu = e => { e.preventDefault(); del(g, sh); };
+    el.append(nm, row); list.append(el);
+  });
+}
+async function del(g, btn) {
+  if (btn.dataset.sure) { await tx('readwrite', st => st.delete(g.id)); say('🗑️ Partie supprimée'); showFame(); return; }
+  btn.dataset.sure = 1; btn.onclick = () => del(g, btn); btn.textContent = '🗑️';
+  say('🗑️ Touche encore la poubelle pour supprimer « ' + g.name + ' »');
+  setTimeout(() => { if (btn.isConnected) showFame(); }, 4000);
+}
+showFame();
 </script>
 </body>
 </html>
