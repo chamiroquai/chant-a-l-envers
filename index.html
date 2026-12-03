@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="À l'envers">
-<title>🎤 Chant à l'envers</title>
+<meta name="apple-mobile-web-app-title" content="ChamiReverse">
+<title>🎤 ChamiReverse</title>
 <style>
   [hidden] { display:none !important; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -49,7 +49,7 @@
 </style>
 </head>
 <body>
-  <h1><span>🔄</span> Chant à l'envers <span>🎶</span></h1>
+  <h1><span>🔄</span> ChamiReverse <span>🎶</span></h1>
   <p class="sub">Chante, retourne, imite… et devine ! 🤔</p>
 
   <div class="team">
@@ -346,7 +346,7 @@ $('exportBtn').onclick = async () => {
   });
   entries.unshift({ name:'best-of.json', data: enc.encode(JSON.stringify(manifest, null, 2)) });
   const day = new Date().toISOString().slice(0, 10);
-  const file = new File([makeZip(entries)], 'best-of chant a l envers ' + day + '.zip', { type:'application/zip' });
+  const file = new File([makeZip(entries)], 'ChamiReverse best-of ' + day + '.zip', { type:'application/zip' });
   if (navigator.canShare && navigator.canShare({ files:[file] })) {
     try { await navigator.share({ files:[file] }); say('💾 Choisis « Enregistrer dans Fichiers » pour le garder !'); } catch (e) {}
   } else {
