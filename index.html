@@ -41,6 +41,8 @@
   .game .row { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
   .game button { padding:10px 0; font-size:1.4rem; justify-content:center; border-radius:12px; box-shadow:0 3px 0 rgba(0,0,0,.25); }
   .mini { background:rgba(255,255,255,.2); }
+  .backup { display:flex; gap:8px; width:100%; max-width:380px; }
+  .backup button { background:rgba(0,0,0,.25); padding:10px; font-size:.95rem; justify-content:center; }
   .hint { font-size:.8rem; opacity:.75; text-align:center; margin:6px 0 0; }
   .pop { position:fixed; font-size:2.4rem; pointer-events:none; animation:fly 1.4s ease-out forwards; }
   @keyframes fly { to { transform:translateY(-60vh) rotate(var(--r)); opacity:0; } }
@@ -78,6 +80,12 @@
     <div id="fameList"></div>
     <p class="hint">🙃 A à l'envers · 🔮 B à l'envers · 🐱 original · 📤 partager<br>Appui long sur 📤 pour supprimer 🗑️</p>
   </div>
+
+  <div class="backup">
+    <button id="exportBtn">💾 Exporter le best of</button>
+    <button id="importBtn">📥 Importer</button>
+  </div>
+  <input type="file" id="importFile" accept=".zip,application/zip" hidden>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -209,7 +217,7 @@ $('save').onclick = async () => {
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
     // ArrayBuffer lus AVANT la transaction (plus fiable que des Blob dans IndexedDB sur Safari)
     const a = await rec.A.blob.arrayBuffer(), b = await rec.B.blob.arrayBuffer();
-    await tx('readwrite', st => st.add({ name, date: Date.now(), a, b }));
+    await tx('readwrite', st => st.add({ name, date: Date.now(), a, b, aType: rec.A.blob.type, bType: rec.B.blob.type }));
   } catch (e) { say('😵 Sauvegarde impossible : ' + e.message); return; }
   saved = true; refresh(); burst(['⭐','🏆','😂','✨']);
   say('⭐ Sauvegardée dans le best of !'); showFame();
@@ -276,6 +284,94 @@ async function del(g, btn) {
   setTimeout(() => { if (btn.isConnected) showFame(); }, 4000);
 }
 showFame();
+
+// ---------- Export / import du best of (.zip fait maison, sans compression) ----------
+const CRC = (() => { const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t; })();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+
+function makeZip(entries) {               // entries : [{ name, data:Uint8Array }]
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  for (const e of entries) {
+    const nm = enc.encode(e.name), crc = crc32(e.data), sz = e.data.length;
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); // UTF-8
+    h.setUint16(12, 33, true); h.setUint32(14, crc, true); h.setUint32(18, sz, true); h.setUint32(22, sz, true); h.setUint16(26, nm.length, true);
+    parts.push(new Uint8Array(h.buffer), nm, e.data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+    c.setUint16(14, 33, true); c.setUint32(16, crc, true); c.setUint32(20, sz, true); c.setUint32(24, sz, true); c.setUint16(28, nm.length, true);
+    c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), nm);
+    off += 30 + nm.length + sz;
+  }
+  const cdSize = central.reduce((n, x) => n + x.length, 0), end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, off, true);
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type:'application/zip' });
+}
+function readZip(buf) {                   // lit les zips non compressés (ceux créés par l'appli)
+  const v = new DataView(buf), dec = new TextDecoder(), out = {};
+  let e = buf.byteLength - 22; while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('ce n\'est pas un fichier .zip');
+  let p = v.getUint32(e + 16, true); const n = v.getUint16(e + 10, true);
+  for (let i = 0; i < n; i++) {
+    const method = v.getUint16(p + 10, true), size = v.getUint32(p + 20, true), nl = v.getUint16(p + 28, true),
+          xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), lo = v.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(buf, p + 46, nl));
+    if (method !== 0) throw new Error('fichier compressé : utilise un export de l\'appli');
+    const start = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true);
+    out[name] = buf.slice(start, start + size);
+    p += 46 + nl + xl + cl;
+  }
+  return out;
+}
+function ext(ab, type) {
+  if (/webm/.test(type)) return 'webm'; if (/ogg/.test(type)) return 'ogg';
+  const u = new Uint8Array(ab, 0, 12), tag = String.fromCharCode(...u.slice(4, 8));
+  if (tag === 'ftyp') return 'm4a'; if (u[0] === 0x1A && u[1] === 0x45) return 'webm';
+  return 'audio';
+}
+
+$('exportBtn').onclick = async () => {
+  const games = await allGames().catch(() => []);
+  if (!games.length) { say('🤷 Le best of est vide, rien à exporter.'); return; }
+  const enc = new TextEncoder(), entries = [], manifest = { app:'chant-a-l-envers', version:1, games:[] };
+  games.forEach((g, i) => {
+    const dir = String(i + 1).padStart(3, '0') + ' - ' + (g.name.replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 40) || 'partie');
+    const fa = dir + '/A original.' + ext(g.a, g.aType), fb = dir + '/B imitation.' + ext(g.b, g.bType);
+    entries.push({ name: fa, data: new Uint8Array(g.a) }, { name: fb, data: new Uint8Array(g.b) });
+    manifest.games.push({ name: g.name, date: g.date, a: fa, b: fb, aType: g.aType || '', bType: g.bType || '' });
+  });
+  entries.unshift({ name:'best-of.json', data: enc.encode(JSON.stringify(manifest, null, 2)) });
+  const day = new Date().toISOString().slice(0, 10);
+  const file = new File([makeZip(entries)], 'best-of chant a l envers ' + day + '.zip', { type:'application/zip' });
+  if (navigator.canShare && navigator.canShare({ files:[file] })) {
+    try { await navigator.share({ files:[file] }); say('💾 Choisis « Enregistrer dans Fichiers » pour le garder !'); } catch (e) {}
+  } else {
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    say('💾 Best of exporté (' + games.length + ' parties)');
+  }
+};
+$('importBtn').onclick = () => $('importFile').click();
+$('importFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const files = readZip(await f.arrayBuffer());
+    const m = JSON.parse(new TextDecoder().decode(files['best-of.json'] || new ArrayBuffer(0)) || 'null');
+    if (!m || m.app !== 'chant-a-l-envers') throw new Error('ce zip ne vient pas de l\'appli');
+    const existing = new Set((await allGames()).map(g => g.name + '|' + g.date));
+    let added = 0;
+    for (const g of m.games) {
+      if (existing.has(g.name + '|' + g.date) || !files[g.a] || !files[g.b]) continue;
+      await tx('readwrite', st => st.add({ name:g.name, date:g.date, a:files[g.a], b:files[g.b], aType:g.aType, bType:g.bType }));
+      added++;
+    }
+    burst(['📥','🎉','😂']); say('📥 ' + added + ' partie(s) importée(s)' + (added < m.games.length ? ', les autres étaient déjà là' : '') + ' !');
+    showFame();
+  } catch (err) { say('😵 Import impossible : ' + err.message); }
+};
 </script>
 </body>
 </html>
